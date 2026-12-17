@@ -24,7 +24,7 @@ const FlipPage = forwardRef(function FlipPage(
   );
 });
 
-export default function PdfFlipbook({ pdfUrl }) {
+export default function PdfFlipbook({ pdfUrl, fileName = 'publication.pdf', shareable = false, showSoundControl = false, fitContainer = false, fitFullscreenOnly = false }) {
   const bookRef = useRef(null);
   const readerRef = useRef(null);
   const audioContextRef = useRef(null);
@@ -36,6 +36,8 @@ export default function PdfFlipbook({ pdfUrl }) {
   const [zoom, setZoom] = useState(1);
   const [fullscreen, setFullscreen] = useState(false);
   const [mobile, setMobile] = useState(window.innerWidth < 760);
+  const [shareCopied, setShareCopied] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(true);
 
   const [size, setSize] = useState({
     width: 440,
@@ -52,6 +54,7 @@ export default function PdfFlipbook({ pdfUrl }) {
   }
 
   function playPageTurnSound() {
+    if (!soundEnabled) return;
     unlockPageTurnAudio();
     const context = audioContextRef.current;
     if (!context) return;
@@ -72,10 +75,10 @@ export default function PdfFlipbook({ pdfUrl }) {
       const start = context.currentTime;
       source.buffer = buffer;
       filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(1250, start);
-      filter.Q.setValueAtTime(0.7, start);
+      filter.frequency.setValueAtTime(1600, start);
+      filter.Q.setValueAtTime(0.85, start);
       volume.gain.setValueAtTime(0.0001, start);
-      volume.gain.linearRampToValueAtTime(0.12, start + 0.025);
+      volume.gain.linearRampToValueAtTime(0.32, start + 0.025);
       volume.gain.exponentialRampToValueAtTime(0.0001, start + duration);
       source.connect(filter);
       filter.connect(volume);
@@ -96,21 +99,24 @@ export default function PdfFlipbook({ pdfUrl }) {
   useEffect(() => {
     const update = () => {
       const isMobile = window.innerWidth < 760;
+      const fitToStage = fitContainer && (!fitFullscreenOnly || fullscreen);
+      const stageWidth = fitToStage && readerRef.current ? readerRef.current.clientWidth : window.innerWidth;
+      const stageHeight = fitToStage && readerRef.current ? readerRef.current.clientHeight : window.innerHeight;
       // Reserve the space used by the reader card and viewport padding too,
       // so portrait pages fit without creating horizontal page scroll.
-      const horizontalPadding = fullscreen ? (isMobile ? 20 : 48) : (isMobile ? 106 : 136);
-      const availableWidth = window.innerWidth - horizontalPadding;
+      const horizontalPadding = fullscreen ? (isMobile ? 20 : 48) : fitToStage ? (isMobile ? 32 : 96) : (isMobile ? 106 : 136);
+      const availableWidth = stageWidth - horizontalPadding;
       const available = fullscreen
         ? availableWidth
-        : Math.min(availableWidth, 1100);
+        : fitToStage ? availableWidth : Math.min(availableWidth, 1100);
       const fullscreenBaseLimit = fullscreen
-        ? Math.floor((window.innerHeight - (isMobile ? 150 : 32)) / 1.34)
-        : Infinity;
+        ? Math.floor((stageHeight - (isMobile ? 150 : 130)) / 1.34)
+        : fitToStage ? Math.floor((stageHeight - (isMobile ? 150 : 130)) / 1.34) : Infinity;
       const baseWidth = isMobile
         ? (fullscreen ? available : Math.min(available, 430))
         : (fullscreen ? available / 2 : Math.min(available / 2, 480));
       const fittedBaseWidth = Math.min(baseWidth, fullscreenBaseLimit);
-      const pageWidth = Math.max(200, Math.min(available, Math.floor(fittedBaseWidth * zoom)));
+      const pageWidth = Math.max(120, Math.min(available, Math.floor(fittedBaseWidth * zoom)));
 
       setMobile(isMobile);
       setSize({
@@ -121,9 +127,16 @@ export default function PdfFlipbook({ pdfUrl }) {
 
     update();
     window.addEventListener('resize', update);
+    const observer = readerRef.current && typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(update)
+      : null;
+    if (observer && readerRef.current) observer.observe(readerRef.current);
 
-    return () => window.removeEventListener('resize', update);
-  }, [zoom, fullscreen]);
+    return () => {
+      window.removeEventListener('resize', update);
+      observer?.disconnect();
+    };
+  }, [zoom, fullscreen, fitContainer, fitFullscreenOnly]);
 
   // Render complete PDF before initializing flipbook
   useEffect(() => {
@@ -226,6 +239,23 @@ export default function PdfFlipbook({ pdfUrl }) {
     }
   }
 
+  async function shareBook() {
+    const url = window.location.href;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: fileName, url });
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        setShareCopied(true);
+        window.setTimeout(() => setShareCopied(false), 2000);
+      } else {
+        window.prompt('Copy this flipbook link to share it:', url);
+      }
+    } catch (shareError) {
+      if (shareError.name !== 'AbortError') window.prompt('Copy this flipbook link to share it:', url);
+    }
+  }
+
   const step = Math.max(1, Math.ceil(pageCount / 12));
   const thumbs = pages
     .map((img, index) => ({ img, index }))
@@ -276,7 +306,7 @@ export default function PdfFlipbook({ pdfUrl }) {
         </div>
 
         <div className="reader-toolbar-group zoom-controls" aria-label="Zoom controls">
-          <button onClick={() => zoomBy(-0.1)}>−</button>
+          <button className="zoom-minus" title="Zoom out" aria-label="Zoom out" onClick={() => zoomBy(-0.1)}>−</button>
           <button
             className="zoom-value zoom-reset"
             title="Click to reset zoom"
@@ -285,10 +315,29 @@ export default function PdfFlipbook({ pdfUrl }) {
           >
             {Math.round(zoom * 100)}%
           </button>
-          <button onClick={() => zoomBy(0.1)}>＋</button>
-          <button onClick={toggleFullscreen}>
+          <button className="zoom-plus" title="Zoom in" aria-label="Zoom in" onClick={() => zoomBy(0.1)}>＋</button>
+          <button className="fullscreen-toggle" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'} aria-pressed={fullscreen} title={fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}>
             {fullscreen ? '⊡' : '⛶'}
           </button>
+        </div>
+        {showSoundControl && <div className="reader-toolbar-group sound-control-group"><button type="button" onClick={() => setSoundEnabled((enabled) => !enabled)} aria-label={soundEnabled ? 'Turn page sound off' : 'Turn page sound on'} aria-pressed={!soundEnabled} title={soundEnabled ? 'Turn page sound off' : 'Turn page sound on'}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z" /><path className={soundEnabled ? 'sound-waves-on' : 'sound-waves-off'} d="M16 9a5 5 0 0 1 0 6m2-9a9 9 0 0 1 0 12" />{!soundEnabled && <path d="m17 9 5 6m0-6-5 6" />}</svg>
+        </button></div>}
+
+        <div className="reader-toolbar-group">
+          {shareable && <button className="reader-share" onClick={shareBook} aria-label="Share flipbook" title="Share flipbook">
+            <span aria-hidden="true">↗</span> {shareCopied ? 'Copied' : 'Share'}
+          </button>}
+          <a
+            className="reader-download"
+            href={shareable ? `${pdfUrl}?download=1` : pdfUrl}
+            download={fileName}
+            aria-label="Download PDF"
+            title="Download PDF"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 18v3h14v-3" /></svg>
+            <span className="reader-download-label">Download PDF</span>
+          </a>
         </div>
       </div>
 
